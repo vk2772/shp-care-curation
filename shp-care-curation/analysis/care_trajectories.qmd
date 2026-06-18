@@ -1,0 +1,107 @@
+---
+title: "Home Health & Hospice Care Trajectories: A Sequence Analysis"
+subtitle: "Downstream demonstration of the curated SHP-style dataset"
+format:
+  html:
+    toc: true
+    code-fold: true
+    df-print: kable
+execute:
+  warning: false
+  message: false
+---
+
+This report consumes the curated output of `run_pipeline.R` and runs a sequence
+analysis on the 24-month care-state trajectories. It exists to show that the
+curation step produces data that drops directly into a standard longitudinal
+workflow — no further reshaping needed.
+
+```{r setup}
+library(TraMineR)
+library(cluster)
+library(dplyr)
+library(readr)
+
+STATES <- c("DECEASED", "INPATIENT", "HOSPICE", "HH", "COMMUNITY")
+PAL    <- c("#6b7280", "#dc2626", "#7c3aed", "#2563eb", "#16a34a")
+
+sts  <- read_csv("../data/curated/sequences_sts.csv", show_col_types = FALSE)
+cov  <- read_csv("../data/curated/patient_covariates.csv", show_col_types = FALSE)
+seq_cols <- grep("^m[0-9]+$", names(sts), value = TRUE)
+```
+
+## Defining the state sequences
+
+`seqdef()` turns the wide grid into a sequence object. Right-censored months
+(`NA`) are treated as void, so patients observed for fewer than 24 months simply
+contribute shorter sequences.
+
+```{r seqdef}
+seqobj <- seqdef(
+  sts, var = seq_cols,
+  alphabet = STATES, states = STATES, cpal = PAL,
+  xtstep = 3, right = "DEL"
+)
+```
+
+## How the population moves through care
+
+The transversal state distribution shows the share of patients in each state at
+every month since enrollment — the rise of the absorbing DECEASED state and the
+decay of active home health are both visible.
+
+```{r dplot, fig.width=8, fig.height=4.5}
+seqdplot(seqobj, border = NA, with.legend = "right",
+         main = "State distribution by month since enrollment")
+```
+
+Transversal entropy summarises how mixed the population is at each time point;
+it peaks mid-trajectory when patients are spread across HH, hospice, acute, and
+community, then falls as trajectories absorb into death or drop out.
+
+```{r entropy, fig.width=8, fig.height=4}
+seqHtplot(seqobj, main = "Cross-sectional entropy over time")
+```
+
+## Typical trajectories via optimal matching
+
+Pairwise dissimilarities use optimal matching with substitution costs derived
+from observed transition rates, then Ward clustering groups patients into a
+small typology of care pathways.
+
+```{r om-cluster}
+costs <- seqsubm(seqobj, method = "TRATE")
+dist  <- seqdist(seqobj, method = "OM", sm = costs, indel = 1)
+
+ward <- agnes(dist, method = "ward", diss = TRUE)
+k <- 4
+cov$cluster <- factor(cutree(ward, k = k), labels = paste("Type", 1:k))
+table(cov$cluster)
+```
+
+```{r cluster-plot, fig.width=9, fig.height=6}
+seqdplot(seqobj, group = cov$cluster, border = NA,
+         with.legend = "right", main = "Care-pathway typology")
+```
+
+## Who ends up where
+
+A quick description of each pathway type against the patient covariates carried
+through curation — payer mix, mortality, and acute-care exposure.
+
+```{r profile}
+cov |>
+  group_by(cluster) |>
+  summarise(
+    n           = n(),
+    pct_died    = round(100 * mean(died), 1),
+    pct_hospice = round(100 * mean(ever_hospice), 1),
+    pct_acute   = round(100 * mean(ever_acute), 1),
+    median_obs  = median(n_months_obs),
+    .groups = "drop"
+  )
+```
+
+```{r session}
+sessionInfo()
+```
